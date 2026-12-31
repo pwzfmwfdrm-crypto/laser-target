@@ -1,0 +1,21 @@
+import {createRequire} from 'module';const {chromium}=createRequire(import.meta.url)('playwright');import http from 'http';import fs from 'fs';
+const root=new URL('../app/',import.meta.url).pathname,srv=http.createServer((q,r)=>{const f=root+(q.url==='/'?'index.html':q.url.slice(1));if(!fs.existsSync(f))return r.writeHead(404).end();r.writeHead(200,{'content-type':f.endsWith('.js')?'text/javascript':f.endsWith('.css')?'text/css':'text/html'});r.end(fs.readFileSync(f))}).listen(8124);
+const b=await chromium.launch({executablePath:'/usr/bin/google-chrome'}),c=await b.newContext({viewport:{width:390,height:844},deviceScaleFactor:1.5,hasTouch:true,isMobile:true,locale:'de-DE'}),p=await c.newPage(),errs=[];p.on('pageerror',e=>errs.push(e.message));
+let bad=0;const ok=(k,m)=>{console.log(k?'ok  ':'FAIL',m);if(!k)bad++},w=t=>p.waitForTimeout(t);
+await p.goto('http://localhost:8124/');await p.click('#go-photo');await p.click('#ph-demo');await p.waitForSelector('#ph-result:not([hidden])',{timeout:30000});
+const cdp=await c.newCDPSession(p),T=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}]}),tap=async(x,y)=>{await T('touchStart',x,y);await w(40);await T('touchEnd')};
+const n=()=>p.locator('#ph-list button').count(),vb=()=>p.getAttribute('#ph-target svg','viewBox'),bb=await p.locator('#ph-target').boundingBox(),shot=i=>p.evaluate(i=>{const e=document.querySelector(`#ph-target [data-i="${i}"]`),r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,cx:+e.getAttribute('cx'),cy:+e.getAttribute('cy')}},i);
+const n0=await n(),v0=await vb();
+await tap(bb.x+60,bb.y+330);await w(600);ok(await n()===n0,'einfacher Tipp fügt nichts hinzu');
+await tap(bb.x+60,bb.y+330);await w(80);await tap(bb.x+62,bb.y+331);await w(100);ok(await n()===n0+1,'Doppeltipp fügt hinzu');ok(await vb()===v0,'Doppeltipp ändert den Ausschnitt nicht');
+const i=n0,a=await shot(i);await w(500);await T('touchStart',a.x,a.y);await w(650);const v1=await vb();ok(+v1.split(' ')[2]<+v0.split(' ')[2]/3,'Halten zoomt: '+v0.split(' ')[2]+' -> '+v1.split(' ')[2]);
+const z=await shot(i);ok(Math.abs(z.y-a.y)>60,'Schuss liegt neben dem Finger ('+Math.round(z.y-a.y)+' px)');const y0=await p.evaluate(()=>scrollY);
+for(let k=1;k<=10;k++){await T('touchMove',a.x+4*k,a.y-3*k);await w(20)}await p.screenshot({path:'/tmp/g.png'});const m=await shot(i);ok(Math.abs(m.x-z.x-40)<2&&Math.abs(m.y-z.y+30)<2,'Schuss folgt dem Finger');ok(await p.evaluate(()=>scrollY)===y0,'Seite scrollt dabei nicht');
+await T('touchEnd');await w(100);const e=await shot(i);ok(await vb()===v0,'Loslassen zoomt zurück');ok(e.cx===m.cx&&e.cx-a.cx>5&&e.cx-a.cx<14,`verschoben um ${(e.cx-a.cx).toFixed(1)} mm bei 40 px`);
+await p.click('#ph-undo');const u=await shot(i);ok(u.cx===a.cx,'Rückgängig');
+await T('touchStart',bb.x+60,bb.y+300);for(let k=1;k<=10;k++){await T('touchMove',bb.x+60,bb.y+300-15*k);await w(16)}await T('touchEnd');await w(300);ok(await p.evaluate(()=>scrollY)>40&&await n()===n0+1,'Wischen scrollt die Seite');
+await p.evaluate(()=>scrollTo(0,0));await w(500);const N=await n(),s=await shot(i),pop=p.locator('#ph-pop');await tap(bb.x+20,bb.y+20);await w(500);ok(await pop.isHidden(),'ohne Markierung kein Löschen');
+await tap(s.x,s.y);await w(500);ok(await pop.isHidden(),'einfacher Tipp auf Schuss markiert nicht');
+await tap(s.x,s.y);await w(80);await tap(s.x+1,s.y);await w(100);ok(await pop.isVisible()&&await n()===N,'Doppeltipp auf Schuss markiert, fügt nichts hinzu');await p.screenshot({path:'/tmp/pop.png'});
+const q=await pop.boundingBox();await tap(q.x+q.width/2,q.y+q.height/2);await w(400);ok(await n()===N-1&&await pop.isHidden(),'Löschen am Schuss');await p.click('#ph-undo');ok(await n()===N,'Löschen rückgängig');
+console.log('Fehler',errs);await b.close();srv.close();process.exit(bad||errs.length?1:0)

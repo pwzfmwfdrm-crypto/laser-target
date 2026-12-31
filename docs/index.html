@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Schießtraining</title>
+<meta name="claude:search" content="App für das Pistolentraining auf Ringscheiben, mit Handykamera. Fotografiert beschossene Scheiben, erkennt Einschüsse und wertet Ringe; im Lasertraining erkennt die Kamera Laserpulse als Schüsse, mit Kalibrierung über 10 Schuss. Schussbild und Punkte landen in einer Statistik. Weißer Grund, große schwarze Zielscheibe, orangerote Treffer. Auch: Trefferanzeige, Ringauswertung, Trockentraining.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/180.png">
+<link rel="icon" type="image/png" href="icons/192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Schießtraining">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)">
+</head>
+<body>
+<main>
+  <section id="v-home">
+    <div class="hero"><div id="home-target" class="target"></div></div>
+    <div class="pad">
+      <h1>Schießtraining</h1>
+      <p id="home-last" class="sub"></p>
+      <button class="big" id="go-photo"><b>Scheibe auswerten</b><span>Beschossene Scheibe fotografieren, Ringe zählen lassen</span></button>
+      <button class="big dark" id="go-laser"><b>Lasertraining</b><span>Kamera auf die Scheibe richten und trocken schießen</span></button>
+      <div class="fields">
+        <label>Scheibe<select id="set-type"></select></label>
+        <label>Kaliber<select id="set-cal"></select></label>
+        <label>Ton im Lasertraining<select id="set-sound"><option value="voice">Ringzahl ansagen</option><option value="beep">Signalton</option><option value="off">Aus</option></select></label>
+      </div>
+      <p class="hint">Die Distanz musst du nicht angeben. Die App misst alles am schwarzen Spiegel der Scheibe.</p>
+      <p class="hint" id="store-state"></p>
+      <div id="backup" hidden><p class="hint">Sichere die Trainings ab und zu als Datei. Löschst du die App vom Home-Bildschirm, sind sie sonst weg.</p>
+      <div class="row"><button class="btn" id="bk-save">Trainings sichern</button><label class="btn">Sicherung laden<input id="bk-load" type="file" accept=".json,application/json"></label></div><p class="hint" id="bk-msg" role="status"></p></div>
+    </div>
+  </section>
+
+  <section id="v-photo" hidden>
+    <div class="pad">
+      <h2>Scheibe auswerten</h2>
+      <div id="ph-start">
+        <p>Fotografiere die ganze Scheibe möglichst gerade von vorn, gleichmäßig beleuchtet. Etwas Schräglage rechnet die App heraus.</p>
+        <label class="btn main">Foto aufnehmen<input id="ph-cam" type="file" accept="image/*" capture="environment"></label>
+        <label class="btn">Aus Galerie wählen<input id="ph-file" type="file" accept="image/*"></label>
+        <button class="btn" id="ph-demo">Beispielscheibe ansehen</button>
+      </div>
+      <p id="ph-msg" class="msg" role="status" hidden></p>
+    </div>
+    <div id="ph-align" hidden>
+      <div class="stage" id="ph-stage"><canvas id="ph-canvas"></canvas></div>
+      <div class="pad">
+        <p>Zieh die vier Punkte auf den Rand des schwarzen Spiegels: oben, rechts, unten, links. Die Ringe müssen dann auf den Linien liegen.</p>
+        <label>Scheibe<select id="ph-type"></select></label>
+        <button class="btn main" id="ph-align-ok">Übernehmen</button>
+      </div>
+    </div>
+    <div id="ph-result" hidden>
+      <div class="score"><div><strong id="ph-sum">0</strong><span id="ph-of"></span></div><p id="ph-info"></p></div>
+      <div id="ph-target" class="target edit"></div>
+      <div class="pad">
+        <p class="hint">Schuss hinzufügen: doppelt auf eine freie Stelle tippen. Schuss verschieben: antippen, gedrückt halten und ziehen, das Bild zoomt dabei heran. Schuss löschen: doppelt auf den Schuss tippen, dann „Löschen“.</p>
+        <div class="row">
+          <button class="btn" id="ph-del" disabled>Schuss löschen</button>
+          <button class="btn" id="ph-undo" disabled>Rückgängig</button>
+          <button class="btn" id="ph-zoom">Vergrößern</button>
+          <button class="btn" id="ph-realign">Ausrichten</button>
+        </div>
+        <label>Empfindlichkeit der Einschusserkennung<input id="ph-sens" type="range" min="0" max="1" step="0.1" value="0.5"></label>
+        <div class="chips" id="ph-list"></div>
+        <label>Notiz<input id="ph-note" type="text" placeholder="z. B. Munition, Distanz, Waffe" maxlength="120"></label>
+        <button class="btn main" id="ph-save">In Statistik speichern</button>
+        <button class="btn" id="ph-new">Andere Scheibe</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="v-laser" hidden>
+    <div class="pad"><h2>Lasertraining</h2></div>
+    <div id="la-start" class="pad">
+      <ol>
+        <li>Handy fest aufstellen, am besten auf ein Stativ, Rückkamera zur Scheibe.</li>
+        <li>Die ganze Scheibe soll gut ausgeleuchtet im Bild sein, aber nicht überstrahlt.</li>
+        <li>Laser in den Lauf schieben, dann mit 10 Schuss kalibrieren.</li>
+      </ol>
+      <button class="btn main" id="la-cam">Kamera starten</button>
+      <button class="btn" id="la-demo">Ohne Kamera ausprobieren</button>
+    </div>
+    <p id="la-msg" class="msg" role="status" hidden></p>
+    <div id="la-live" hidden>
+      <div class="stage" id="la-stage"><video id="la-video" playsinline muted autoplay></video></div>
+      <div class="status"><i id="la-dot"></i><span id="la-status" role="status"></span><button class="link" id="la-align">Ausrichten</button></div>
+      <div class="pad" id="la-demo-row" hidden><div class="row"><button class="btn" id="la-shot">Demo-Schuss</button><button class="btn" id="la-ten">10 Demo-Schüsse</button></div><p class="hint">Du kannst auch direkt auf das Kamerabild tippen. Demo-Schüsse kommen nicht in die Statistik.</p></div>
+      <div class="pad" id="la-choose">
+        <button class="btn main" id="la-cal">Mit 10 Schuss kalibrieren</button>
+        <button class="btn" id="la-reuse" hidden></button>
+        <button class="btn" id="la-skip">Ohne Kalibrierung starten</button>
+      </div>
+      <div id="la-run" hidden>
+        <div class="score"><div><strong id="la-big">–</strong><span id="la-of"></span></div><p id="la-info"></p></div>
+        <div id="la-target" class="target"></div>
+        <div class="pad">
+          <div class="chips" id="la-list"></div>
+          <p class="hint" id="la-calinfo"></p>
+          <div class="row">
+            <button class="btn" id="la-undo">Letzten löschen</button>
+            <button class="btn" id="la-zoom">Vergrößern</button>
+            <button class="btn" id="la-recal">Neu kalibrieren</button>
+          </div>
+          <label>Empfindlichkeit der Laser-Erkennung<input id="la-sens" type="range" min="0" max="1" step="0.1"></label>
+        </div>
+      </div>
+      <div class="pad"><button class="btn main" id="la-end">Training beenden</button></div>
+    </div>
+  </section>
+
+  <section id="v-stats" hidden>
+    <div class="pad">
+      <h2>Statistik</h2>
+      <div class="fields two">
+        <label>Modus<select id="st-mode"><option value="">Alle</option><option value="foto">Scharf</option><option value="laser">Laser</option></select></label>
+        <label>Scheibe<select id="st-type"></select></label>
+      </div>
+    </div>
+    <div id="st-body"></div>
+  </section>
+
+  <section id="v-detail" hidden></section>
+</main>
+<nav>
+  <button data-v="home"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg>Start</button>
+  <button data-v="photo"><svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg>Scheibe</button>
+  <button data-v="laser"><svg viewBox="0 0 24 24"><path d="M2 12h12"/><circle cx="18" cy="12" r="1.5"/><path d="M18 5v3M18 16v3M22 12h1M14.5 8.5l1 1M21.5 8.5l-1 1M14.5 15.5l1-1M21.5 15.5l-1-1"/></svg>Laser</button>
+  <button data-v="stats"><svg viewBox="0 0 24 24"><path d="M3 20h18M6 17v-5M12 17V6M18 17v-8"/></svg>Statistik</button>
+</nav>
+<script src="targets.js"></script>
+<script src="vision.js"></script>
+<script src="app.js"></script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{})</script>
+</body>
+</html>
