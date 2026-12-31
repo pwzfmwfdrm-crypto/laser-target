@@ -8,13 +8,44 @@ const r1 = v => Math.round(v * 10) / 10;
 
 // ---------- Speicher: sofort auf dem Gerät, dazu im Claude-Konto, wenn verfügbar ----------
 const ls = { get(k, d) { try { return JSON.parse(localStorage.getItem('st-' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('st-' + k, JSON.stringify(v)); return true; } catch { return false; } } };
-const set = Object.assign({ type: 'auto', cal: 9, sound: 'voice', laserSens: .5, last: 'p25' }, ls.get('settings', {}));
+const set = Object.assign({ type: 'auto', cal: 9, sound: 'voice', laserSens: .5, last: 'p25', range: 'all', from: '' }, ls.get('settings', {}));
 const saveSet = () => ls.set('settings', set);
 let all = ls.get('sessions', {}), col = null, queue = Promise.resolve();
 const valid = s => s && typeof s.id === 'string' && Number.isFinite(s.t) && TARGETS[s.type] && Array.isArray(s.shots) && s.shots.every(p => [p.x, p.y, p.v].every(Number.isFinite));
-const sessions = () => Object.values(all).filter(s => !s.del && valid(s)).sort((a, b) => b.t - a.t);
+// Eine Karte ist eine ausgewertete Scheibe und gehört über sid zu einer Session. Beide liegen im selben Speicher.
+const isSess = s => s && s.kind === 'session' && typeof s.id === 'string' && Number.isFinite(s.t) && (s.mode === 'foto' || s.mode === 'laser');
+const known = s => valid(s) || isSess(s);
+const cards = () => Object.values(all).filter(s => !s.del && valid(s) && s.shots.length).sort((a, b) => b.t - a.t);
+const newId = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const push = s => { if (col) queue = queue.then(() => col.doc(s.id).set(JSON.parse(JSON.stringify(s)))).catch(() => { storeState('Speichern im Konto fehlgeschlagen. Die Daten liegen auf diesem Gerät.'); }); };
 function put(s, sync = true) { s.u = Date.now(); all[s.id] = s; if (!ls.set('sessions', all)) storeState('Der Browser lässt hier kein Speichern zu.'); if (sync) push(s); }
+// ---------- Sessions ----------
+const IDLE = 12 * 36e5; // Eine vergessene Session gilt nach 12 Stunden als beendet
+const getSess = id => { const s = all[id]; return isSess(s) && !s.del ? s : null; };
+const cardsOf = sid => cards().filter(c => c.sid === sid).reverse();
+const openSess = mode => Object.values(all).filter(s => isSess(s) && !s.del && s.mode === mode && !s.end && Date.now() - s.a < IDLE).sort((a, b) => b.a - a.a)[0] || null;
+const touch = s => { s.a = Date.now(); put(s); };
+const ensureSess = mode => { const s = openSess(mode) || { id: newId(), kind: 'session', mode, t: Date.now(), note: '' }; touch(s); return s; };
+function endSess(s) { if (cardsOf(s.id).length) { s.end = Date.now(); put(s); } else put({ id: s.id, del: true, t: s.t }); }
+// Karten nach Session bündeln, neueste zuerst. Ältere Karten ohne Session stehen für sich.
+function bundles(list) {
+  const m = new Map(); for (const c of list) { const s = getSess(c.sid), k = s ? s.id : c.id; if (!m.has(k)) m.set(k, { id: k, t: s ? s.t : c.t, mode: c.mode, note: s ? s.note : c.note, cards: [] }); m.get(k).cards.unshift(c); }
+  return [...m.values()].sort((a, b) => b.t - a.t);
+}
+const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+const totals = list => { const a = stats(list.flatMap(c => c.shots)); return `${many(list.length, 'Karte', 'Karten')}, ${a.sum} Ringe mit ${a.n} Schuss`; };
+function sessPanel(mode) {
+  const s = openSess(mode), box = $(mode === 'foto' ? 'ph-sess' : 'la-sess');
+  if (mode === 'foto') { $('ph-shoot').hidden = !s; $('ph-edit').hidden = !(P.saved && all[P.saved] && !all[P.saved].del); } else $('la-cam').textContent = s ? 'Kamera starten' : 'Session starten';
+  if (!s) { box.innerHTML = '<p>Alle Karten eines Trainings kommen in eine Session. Am Ende siehst du das Schussbild über alle Karten.</p>' + (mode === 'foto' ? '<button class="btn main" data-a="start">Session starten</button>' : ''); }
+  else { const c = cardsOf(s.id); box.innerHTML = `<div class="sess"><b>Laufende Session</b><p>Seit ${when(s.t)}. ${c.length ? totals(c) + '.' : 'Noch keine Karte.'}</p><div class="row">${c.length ? '<button class="btn" data-a="view">Auswertung</button>' : ''}<button class="btn" data-a="end">Session beenden</button></div></div>`; }
+  box.onclick = e => {
+    const a = e.target.closest('button')?.dataset.a; if (!a) return;
+    if (a === 'start') { ensureSess(mode); return sessPanel(mode); }
+    if (a === 'end') { const n = cardsOf(s.id).length; endSess(s); phMsg(''); if (!n) return sessPanel(mode); }
+    sessionView(s.id);
+  };
+}
 const storeState = t => $('store-state').textContent = t;
 const APP = !!document.querySelector('link[rel=manifest]'); // installierbare Fassung ohne Claude-Konto
 async function connect() {
@@ -24,7 +55,7 @@ async function connect() {
     const [db, user] = await Promise.all([window.claude?.use?.('db'), window.claude?.use?.('user')]);
     const id = db && await user?.id(); if (!id) return;
     const c = db.collection('data/users/' + id), snap = await c.get(), seen = new Set();
-    for (const d of snap.docs) { const s = JSON.parse(JSON.stringify(d.data())); seen.add(s.id); if ((s.del || valid(s)) && !(all[s.id]?.u >= s.u)) all[s.id] = s; else if (all[s.id]?.u > s.u) seen.delete(s.id); }
+    for (const d of snap.docs) { const s = JSON.parse(JSON.stringify(d.data())); seen.add(s.id); if ((s.del || known(s)) && !(all[s.id]?.u >= s.u)) all[s.id] = s; else if (all[s.id]?.u > s.u) seen.delete(s.id); }
     col = c; ls.set('sessions', all);
     for (const s of Object.values(all)) if (!seen.has(s.id)) push(s);
     storeState('Trainings werden in deinem Claude-Konto gespeichert und sind auf allen Geräten da.');
@@ -51,7 +82,7 @@ function drawTarget(type, shots, o = {}) {
     if (on && o.view) { s += `<circle data-i="${i}" cx="${p.x}" cy="${p.y}" r="${m}" fill="#ff3d0a" fill-opacity=".12" stroke="#ff3d0a" stroke-width="${e * .014}"/>`; return; }
     s += `<circle data-i="${i}" cx="${p.x}" cy="${p.y}" r="${m}" fill="${on ? '#ff3d0a' : o.raw ? '#8b8b88' : '#ff6a40'}" fill-opacity="${on ? 1 : .72}" stroke="#fff" stroke-width="${e * (on ? .009 : .004)}"/>`;
   });
-  if (o.center && shots.length > 1) { const c = stats(shots), k = e * .045; s += `<path d="M${c.cx - k} ${c.cy}h${2 * k}M${c.cx} ${c.cy - k}v${2 * k}" stroke="#fff" stroke-width="${e * .016}"/><path d="M${c.cx - k} ${c.cy}h${2 * k}M${c.cx} ${c.cy - k}v${2 * k}" stroke="#0a84d6" stroke-width="${e * .008}"/>`; }
+  if (o.center && shots.length > 1) { const c = stats(o.center === true ? shots : o.center), k = e * .045; s += `<path d="M${c.cx - k} ${c.cy}h${2 * k}M${c.cx} ${c.cy - k}v${2 * k}" stroke="#fff" stroke-width="${e * .016}"/><path d="M${c.cx - k} ${c.cy}h${2 * k}M${c.cx} ${c.cy - k}v${2 * k}" stroke="#0a84d6" stroke-width="${e * .008}"/>`; }
   return s + '</svg>';
 }
 const where = (x, y) => { const a = [Math.abs(x) >= 1 && `${nf(Math.abs(x), 0)} mm ${x > 0 ? 'rechts' : 'links'}`, Math.abs(y) >= 1 && `${nf(Math.abs(y), 0)} mm ${y > 0 ? 'tief' : 'hoch'}`].filter(Boolean); return a.length ? a.join(', ') : 'genau in der Mitte'; };
@@ -85,17 +116,16 @@ let view = 'home';
 function show(v) {
   if (view === 'laser' && v !== 'laser') stopLaser();
   view = v; for (const s of document.querySelectorAll('main>section')) s.hidden = s.id !== 'v-' + v;
-  for (const b of document.querySelectorAll('nav button')) b.classList.toggle('on', b.dataset.v === v || (v === 'detail' && b.dataset.v === 'stats'));
-  if (v === 'home') home(); if (v === 'stats') statsView();
+  for (const b of document.querySelectorAll('nav button')) b.classList.toggle('on', b.dataset.v === v || ((v === 'detail' || v === 'session') && b.dataset.v === 'stats'));
+  if (v === 'home') home(); if (v === 'stats') statsView(); if (v === 'photo') sessPanel('foto'); if (v === 'laser') sessPanel('laser');
 }
 const go = v => { show(v); scrollTo(0, 0); };
 document.querySelector('nav').onclick = e => { const b = e.target.closest('button'); if (b) go(b.dataset.v); };
 $('go-photo').onclick = () => go('photo'); $('go-laser').onclick = () => go('laser');
 function home() {
-  const s = sessions()[0];
-  $('home-target').innerHTML = drawTarget(s?.type || (set.type === 'auto' ? set.last : set.type), s?.shots || [], { cal: s?.cal });
-  if (s) { const a = stats(s.shots); $('home-last').textContent = `Letztes Training am ${when(s.t)}: ${a.sum} Ringe mit ${a.n} Schuss.`; }
-  else $('home-last').textContent = 'Noch kein Training gespeichert.';
+  const b = bundles(cards())[0], c = b?.cards.at(-1), open = b && getSess(b.id) && openSess(b.mode)?.id === b.id;
+  $('home-target').innerHTML = drawTarget(c?.type || (set.type === 'auto' ? set.last : set.type), b ? b.cards.filter(q => q.type === c.type).flatMap(q => q.shots) : [], { cal: c?.cal });
+  $('home-last').textContent = b ? `${open ? 'Laufende' : 'Letzte'} Session vom ${when(b.t)}: ${totals(b.cards)}.` : 'Noch keine Session gespeichert.';
 }
 $('set-type').innerHTML = typeOptions(true); $('ph-type').innerHTML = typeOptions();
 $('set-cal').innerHTML = CALIBERS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
@@ -173,7 +203,7 @@ function phText() {
   $('ph-info').textContent = `${a.n} Schuss, ${TARGETS[P.type].short}. ` + (a.n > 1 ? `Schwerpunkt ${where(a.cx, a.cy)}, Streukreis ${nf(a.spread, 0)} mm.` : '');
   $('ph-list').innerHTML = P.shots.map((p, i) => `<button data-i="${i}" class="${i === P.sel ? 'on' : ''}">${label(p)}</button>`).join('');
   $('ph-del').disabled = P.sel < 0; $('ph-undo').disabled = !P.undo.length; $('ph-zoom').textContent = P.zoom ? 'Ganze Scheibe' : 'Vergrößern';
-  $('ph-save').disabled = !a.n || P.demo; $('ph-save').textContent = P.demo ? 'Beispiel wird nicht gespeichert' : P.saved ? 'Änderungen speichern' : 'In Statistik speichern';
+  $('ph-save').disabled = !a.n || P.demo; $('ph-save').textContent = P.demo ? 'Beispiel wird nicht gespeichert' : P.saved ? 'Änderungen speichern' : 'Karte speichern';
 }
 const keep = () => { P.undo.push(JSON.stringify(P.shots)); if (P.undo.length > 50) P.undo.shift(); };
 // Gesten: Doppeltipp auf einen Schuss markiert ihn, auf freie Stelle fügt einen hinzu, Antippen und Halten zoomt heran und verschiebt
@@ -219,10 +249,13 @@ $('ph-list').onclick = e => { const b = e.target.closest('button'); if (b) { P.s
 $('ph-del').onclick = () => { keep(); P.shots.splice(P.sel, 1); P.sel = -1; phDraw(); };
 $('ph-undo').onclick = () => { P.shots = JSON.parse(P.undo.pop()); P.sel = -1; phDraw(); };
 $('ph-zoom').onclick = () => { P.zoom = !P.zoom; phDraw(); };
-$('ph-new').onclick = () => { phMsg(''); phShow('start'); };
+$('ph-new').onclick = () => { phMsg(''); phShow('start'); sessPanel('foto'); };
+$('ph-edit').onclick = () => { phMsg(''); phShow('result'); phDraw(); };
 $('ph-save').onclick = () => {
-  const id = P.saved || 's' + P.t.toString(36) + Math.random().toString(36).slice(2, 7);
-  put({ id, t: P.t, mode: 'foto', type: P.type, cal: P.cal, note: $('ph-note').value.trim(), shots: P.shots }); P.saved = id; detail(id);
+  const old = P.saved && all[P.saved], sid = old ? old.sid : ensureSess('foto').id, id = P.saved || newId();
+  put({ id, sid, t: P.t, mode: 'foto', type: P.type, cal: P.cal, note: $('ph-note').value.trim(), shots: P.shots }); P.saved = id;
+  const a = stats(P.shots), n = cardsOf(sid).findIndex(c => c.id === id) + 1; phShow('start'); sessPanel('foto'); scrollTo(0, 0);
+  phMsg(`Karte ${n} gespeichert: ${a.sum} Ringe mit ${a.n} Schuss. Fotografiere die nächste Karte oder beende die Session.`);
 };
 
 // ---------- Modus 2: Lasertraining ----------
@@ -252,10 +285,11 @@ async function startLaser(demo) {
   try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* ohne Ton */ }
   laMsg(demo ? 'Demo wird vorbereitet …' : 'Kamera wird gestartet …'); await later(); let src;
   try { src = demo ? demoCam() : await openCamera(); } catch (e) {
-    return laMsg(e?.name === 'NotFoundError' ? 'An diesem Gerät wurde keine Kamera gefunden.' : APP ? 'Die Kamera ist nicht freigegeben. Tippe noch einmal auf „Kamera starten“ und erlaube den Zugriff. Kommt keine Frage, erlaube die Kamera in den iPhone-Einstellungen bei Safari.' : 'Die Kamera ist hier nicht freigegeben. In der Claude-App geht die Live-Kamera nicht: Öffne diesen Link in Safari oder Chrome und erlaube dort die Kamera. Ausprobieren kannst du den Modus auch ohne Kamera.');
+    return laMsg(e?.name === 'NotFoundError' ? 'An diesem Gerät wurde keine Kamera gefunden.' : APP ? 'Die Kamera ist nicht freigegeben. Versuche es noch einmal und erlaube den Zugriff. Kommt keine Frage, erlaube die Kamera in den iPhone-Einstellungen bei Safari.' : 'Die Kamera ist hier nicht freigegeben. In der Claude-App geht die Live-Kamera nicht: Öffne diesen Link in Safari oder Chrome und erlaube dort die Kamera. Ausprobieren kannst du den Modus auch ohne Kamera.');
   }
   if (view !== 'laser') return src.stop();
-  Object.assign(L, { on: true, src, pose: null, type: demo ? 'p25' : chosen(), phase: 'wahl', raw: [], cal: null, session: null, aligning: false, lost: 0, tTrack: 0, tLight: 0, ev: 0, bright: false, auto: null, zoom: false, det: new V.LaserDetector({ sens: +$('la-sens').value }) });
+  Object.assign(L, { on: true, src, pose: null, type: demo ? 'p25' : chosen(), phase: 'wahl', raw: [], cal: null, card: null, sid: demo ? null : ensureSess('laser').id, aligning: false, lost: 0, tTrack: 0, tLight: 0, ev: 0, bright: false, auto: null, zoom: false, det: new V.LaserDetector({ sens: +$('la-sens').value }) });
+  L.no = demo ? 1 : cardsOf(L.sid).length + 1;
   const st = $('la-stage'); st.querySelector('canvas')?.remove(); $('la-video').hidden = !!demo; if (demo) st.prepend(src.el);
   laMsg(''); $('la-start').hidden = true; $('la-live').hidden = false; $('la-demo-row').hidden = !demo; phase('wahl');
   const old = ls.get('calib', null); $('la-reuse').hidden = demo || !(old && Date.now() - old.t < 12 * 36e5); if (old) $('la-reuse').textContent = `Letzte Kalibrierung verwenden (${when(old.t)})`;
@@ -280,9 +314,9 @@ function frame() {
   if (L.dim && (L.dim[0] !== src.w || L.dim[1] !== src.h)) L.pose = null; L.dim = [src.w, src.h]; // Handy gedreht
   if (!L.pose) {
     if (now - L.tTrack < 500) return; L.tTrack = now; status('Scheibe wird gesucht …');
-    const { g, k } = grab(1280), known = L.session || L.phase !== 'wahl', only = known ? L.type : set.type !== 'auto' ? set.type : null, p = V.identify(g, only ? { [only]: TARGETS[only] } : TARGETS);
+    const { g, k } = grab(1280), fixed = L.phase !== 'wahl', only = fixed ? L.type : set.type !== 'auto' ? set.type : null, p = V.identify(g, only ? { [only]: TARGETS[only] } : TARGETS);
     if (!p) { if (++L.lost > 6) status('Keine Scheibe erkannt. Näher heran, oder „Ausrichten“ antippen.', 'bad'); return; }
-    if (!known && !src.demo) { L.type = chosen(p.id); if (p.id) { set.last = p.id; saveSet(); } }
+    if (!fixed && !src.demo) { L.type = chosen(p.id); if (p.id) { set.last = p.id; saveSet(); } }
     L.lost = 0; setPose(scalePose(p, 1 / k)); return;
   }
   const r = L.roi; if (roiC.width !== r.W || roiC.height !== r.Hh) { roiC.width = r.W; roiC.height = r.Hh; }
@@ -310,7 +344,7 @@ async function light(px) {
   try { const c = L.src.track.getCapabilities?.().exposureCompensation; if (!c || L.exp <= c.min) return; L.exp = Math.max(c.min, (L.exp ?? L.src.track.getSettings().exposureCompensation ?? 0) - Math.max(c.step || .3, .5)); await L.src.track.applyConstraints({ advanced: [{ exposureCompensation: L.exp }] }); } catch { /* nicht einstellbar */ }
 }
 function phase(p) {
-  L.phase = p; $('la-choose').hidden = p !== 'wahl'; $('la-run').hidden = p === 'wahl'; $('la-live').classList.toggle('run', p !== 'wahl'); $('la-recal').hidden = p === 'kal'; $('la-end').textContent = p === 'wahl' ? 'Kamera beenden' : 'Training beenden'; if (p !== 'wahl') laDraw();
+  L.phase = p; $('la-choose').hidden = p !== 'wahl'; $('la-run').hidden = p === 'wahl'; $('la-live').classList.toggle('run', p !== 'wahl'); $('la-recal').hidden = p === 'kal'; $('la-end').textContent = L.src.demo ? 'Demo beenden' : p === 'wahl' ? 'Kamera beenden' : 'Session beenden'; if (p !== 'wahl') laDraw();
 }
 const calibrate = () => { L.raw = []; phase('kal'); sound('Kalibrierung. Zehn Schuss.'); };
 $('la-cal').onclick = $('la-recal').onclick = calibrate;
@@ -324,18 +358,25 @@ function shot(x, y) {
     L.cal = { ...calibration(L.raw), t: Date.now() }; if (!L.src.demo) ls.set('calib', L.cal); phase('train'); sound('Kalibriert. Feuer frei.', 1200); return;
   }
   const p = rate(L.type, calFor(L.type), x + (L.cal?.dx || 0), y + (L.cal?.dy || 0)); p.t = Date.now();
-  L.session ||= { id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), t: Date.now(), mode: 'laser', type: L.type, cal: calFor(L.type), note: '', shots: [] };
-  L.session.calib = L.cal ? { dx: r1(L.cal.dx), dy: r1(L.cal.dy) } : null; L.session.shots.push(p); store(); laDraw(); sound(p.v ? String(p.v) : 'Fehler', 500 + p.v * 60);
+  L.card ||= { id: newId(), sid: L.sid, t: Date.now(), mode: 'laser', type: L.type, cal: calFor(L.type), note: '', shots: [] };
+  L.card.calib = L.cal ? { dx: r1(L.cal.dx), dy: r1(L.cal.dy) } : null; L.card.shots.push(p); store(); laDraw(); sound(p.v ? String(p.v) : 'Fehler', 500 + p.v * 60);
 }
-function store() { if (!L.src.demo && L.session) { put(L.session, false); clearTimeout(L.sync); const s = L.session; L.sync = setTimeout(() => push(s), 2500); } }
+// Karte abschließen, die Kamera läuft für die nächste weiter
+function closeCard() {
+  clearTimeout(L.sync); const c = L.card; L.card = null; if (!c) return; if (c.shots.length) L.no++;
+  if (!L.src.demo) { if (!c.shots.length) c.del = true; put(c); const s = getSess(L.sid); if (s) touch(s); }
+}
+$('la-next').onclick = () => { closeCard(); laDraw(); sound(`Karte ${L.no}`, 1200); $('la-run').scrollIntoView({ block: 'start' }); };
+function store() { if (!L.src.demo && L.card) { put(L.card, false); clearTimeout(L.sync); const s = L.card; L.sync = setTimeout(() => push(s), 2500); } }
 function laDraw() {
   if (L.phase === 'kal') {
     $('la-big').textContent = L.raw.length; $('la-of').textContent = 'von 10'; $('la-info').textContent = 'Kalibrierung: Ziele jedes Mal gleich auf die Mitte. Wo die Punkte liegen, ist egal.';
-    $('la-target').innerHTML = drawTarget(L.type, L.raw, { cal: calFor(L.type), raw: true, last: true, zoom: L.zoom }); $('la-list').innerHTML = ''; $('la-calinfo').textContent = ''; $('la-undo').disabled = !L.raw.length;
+    $('la-target').innerHTML = drawTarget(L.type, L.raw, { cal: calFor(L.type), raw: true, last: true, zoom: L.zoom }); $('la-list').innerHTML = ''; $('la-calinfo').textContent = $('la-sum').textContent = ''; $('la-next').hidden = true; $('la-undo').disabled = !L.raw.length;
   } else {
-    const s = L.session?.shots || [], a = stats(s), l = s[s.length - 1];
+    const s = L.card?.shots || [], a = stats(s), l = s[s.length - 1];
     $('la-big').textContent = l ? label(l) : '–'; $('la-of').textContent = '';
-    $('la-info').textContent = l ? `${a.sum} Ringe mit ${a.n} Schuss, Schnitt ${nf(a.avg)}. ${a.n > 1 ? `Schwerpunkt ${where(a.cx, a.cy)}.` : ''}` : 'Bereit für den ersten Schuss.';
+    $('la-info').textContent = l ? `Karte ${L.no}: ${a.sum} Ringe mit ${a.n} Schuss, Schnitt ${nf(a.avg)}. ${a.n > 1 ? `Schwerpunkt ${where(a.cx, a.cy)}.` : ''}` : `Karte ${L.no}: bereit für den ersten Schuss.`;
+    const done = L.src.demo ? [] : cardsOf(L.sid); $('la-next').hidden = false; $('la-next').disabled = !s.length; $('la-sum').textContent = done.length ? `Session: ${totals(done)}.` : '';
     $('la-target').innerHTML = drawTarget(L.type, s, { cal: calFor(L.type), last: true, center: true, zoom: L.zoom });
     $('la-list').innerHTML = s.slice(-20).map((p, i, q) => `<span class="${i === q.length - 1 ? 'on' : ''}">${label(p)}</span>`).join('');
     $('la-calinfo').textContent = L.cal ? `Kalibriert: Dein Schwerpunkt lag ${where(-L.cal.dx, -L.cal.dy)}, Streukreis ${nf(L.cal.spread, 0)} mm. Jeder Schuss wird um diese Abweichung korrigiert. Gilt für diese Distanz und solange der Laser im Lauf bleibt.` : 'Ohne Kalibrierung: Schüsse zählen dort, wo der Laser auftrifft.';
@@ -343,7 +384,7 @@ function laDraw() {
   }
   $('la-zoom').textContent = L.zoom ? 'Ganze Scheibe' : 'Vergrößern';
 }
-$('la-undo').onclick = () => { if (L.phase === 'kal') L.raw.pop(); else { L.session.shots.pop(); store(); } laDraw(); };
+$('la-undo').onclick = () => { if (L.phase === 'kal') L.raw.pop(); else { L.card.shots.pop(); store(); } laDraw(); };
 $('la-zoom').onclick = () => { L.zoom = !L.zoom; laDraw(); };
 $('la-sens').onchange = e => { set.laserSens = +e.target.value; saveSet(); if (L.det) L.det.sens = set.laserSens; };
 $('la-cam').onclick = () => startLaser(false); $('la-demo').onclick = () => startLaser(true);
@@ -356,53 +397,82 @@ $('la-align').onclick = () => {
   else { L.aligning = false; $('la-align').textContent = 'Ausrichten'; setPose(L.pose); }
 };
 function stopLaser() {
-  if (!L.on) return; L.on = false; L.ev++; L.src.stop(); L.lock?.release?.().catch(() => {}); clearTimeout(L.sync); L.exp = undefined; $('la-align').textContent = 'Ausrichten';
-  if (L.session && !L.src.demo) { if (!L.session.shots.length) L.session.del = true; put(L.session); }
-  $('la-live').hidden = true; $('la-start').hidden = false;
+  if (!L.on) return; L.on = false; L.ev++; L.src.stop(); L.lock?.release?.().catch(() => {}); L.exp = undefined; $('la-align').textContent = 'Ausrichten';
+  closeCard();
+  $('la-live').hidden = true; $('la-start').hidden = false; sessPanel('laser');
 }
-$('la-end').onclick = () => { const s = L.session, d = L.src.demo; stopLaser(); if (s?.shots.length && !d) detail(s.id); else scrollTo(0, 0); };
+$('la-end').onclick = () => {
+  const s = getSess(L.sid), end = L.phase !== 'wahl' && !L.src.demo; stopLaser();
+  if (end && s) { const n = cardsOf(s.id).length; endSess(s); if (n) return sessionView(s.id); sessPanel('laser'); } scrollTo(0, 0);
+};
 
 // ---------- Statistik ----------
+function since() {
+  if (set.range === 'date') { const [y, m, d] = (set.from || '').split('-').map(Number); return y ? new Date(y, m - 1, d).getTime() : 0; }
+  if (!+set.range) return 0; const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - set.range); return d.getTime();
+}
 function statsView() {
-  const S = sessions(), types = [...new Set(S.map(s => s.type))], cur = types.includes($('st-type').value) ? $('st-type').value : types[0];
+  $('st-range').value = set.range; $('st-from').value = set.from; $('st-from-l').hidden = set.range !== 'date';
+  const from = since(), S = cards(), types = [...new Set(S.map(s => s.type))], cur = types.includes($('st-type').value) ? $('st-type').value : types[0];
   $('st-type').innerHTML = (types.length ? types : ['p25']).map(k => `<option value="${k}">${TARGETS[k].short}</option>`).join(''); if (cur) $('st-type').value = cur;
-  const m = $('st-mode').value, F = S.filter(s => s.type === cur && (!m || s.mode === m) && s.shots.length), B = $('st-body');
-  if (!F.length) { B.innerHTML = `<div class="empty"><h3>Noch keine Trainings</h3><p>Werte eine Scheibe aus oder starte das Lasertraining. Punkte und Schussbild erscheinen dann hier.</p></div>`; return; }
+  const m = $('st-mode').value, F = S.filter(s => s.type === cur && (!m || s.mode === m) && s.t >= from), B = $('st-body');
+  if (!F.length) { B.innerHTML = `<div class="empty">${S.length ? '<h3>Keine Karten in dieser Auswahl</h3><p>Wähle einen längeren Zeitraum oder einen anderen Modus.</p>' : '<h3>Noch keine Karten</h3><p>Starte eine Session und speichere Karten. Punkte und Schussbild erscheinen dann hier.</p>'}</div>`; return; }
+  const G = bundles(F), perCard = F.length <= 40;
   const shots = F.flatMap(s => s.shots), a = stats(shots), ks = Object.keys(TARGETS[cur].rings).map(Number).sort((x, y) => y - x), dist = [...ks, 0].map(v => [v, shots.filter(p => p.v === v).length]).filter(([v, n]) => v || n), mx = Math.max(...dist.map(d => d[1]));
-  B.innerHTML = `<div class="pad kpi"><div><b>${nf(a.avg, 2)}</b><span>Ringe im Schnitt</span></div><div><b>${a.n}</b><span>Schuss in ${F.length} ${F.length > 1 ? 'Trainings' : 'Training'}</span></div><div><b>${nf(a.tens / a.n * 100, 0)} %</b><span>Zehner, davon ${a.inner} Innenzehner</span></div></div>
-  <div class="pad"><h3>Schnitt je Training</h3><svg id="trend"></svg><p class="hint" id="trend-tip">Punkt antippen für Details.</p>
-  <h3>Schussbild</h3><p>Schwerpunkt aller Schüsse: ${where(a.cx, a.cy)}.</p></div><div class="target">${drawTarget(cur, shots.slice(0, 600), { cal: F[0].cal, center: true })}</div>
+  B.innerHTML = `<div class="pad kpi"><div><b>${nf(a.avg, 2)}</b><span>Ringe im Schnitt</span></div><div><b>${a.n}</b><span>Schuss auf ${many(F.length, 'Karte', 'Karten')} in ${many(G.length, 'Session', 'Sessions')}</span></div><div><b>${nf(a.tens / a.n * 100, 0)} %</b><span>Zehner, davon ${a.inner} Innenzehner</span></div></div>
+  <div class="pad"><h3>Schnitt je ${perCard ? 'Karte' : 'Session'}</h3><svg id="trend"></svg><p class="hint" id="trend-tip">Punkt antippen für Details.</p>
+  <h3>Schussbild</h3><p>Schwerpunkt aller Schüsse: ${where(a.cx, a.cy)}.${a.n > 600 ? ' Eingezeichnet sind die letzten 600 Schüsse.' : ''}</p></div><div class="target">${drawTarget(cur, shots.slice(0, 600), { cal: F[0].cal, center: shots })}</div>
   <div class="pad"><h3>Verteilung der Ringe</h3><div class="bars">${dist.map(([v, n]) => `<div title="${n} Schuss"><span>${v}</span><i style="width:${n / mx * 100}%"></i><b>${n}</b></div>`).join('')}</div>
-  <h3>Alle Trainings</h3><ul class="list">${F.map(row).join('')}</ul><button class="btn" id="st-csv" hidden>Als CSV-Datei speichern</button></div>`;
-  trend(F.slice(0, 40).reverse());
-  B.querySelector('.list').onclick = e => { const b = e.target.closest('button'); if (b) detail(b.dataset.id); };
-  const csv = () => '\ufeffDatum;Modus;Scheibe;Kaliber mm;Schuss;Ring;Innenzehner;x mm;y mm\r\n' + F.flatMap(s => s.shots.map((p, i) => [when(s.t), s.mode === 'laser' ? 'Laser' : 'Scharf', TARGETS[s.type].short, nf(s.cal), i + 1, p.v, p.in ? 'ja' : 'nein', nf(p.x), nf(p.y)].join(';'))).join('\r\n'), cb = $('st-csv');
+  <h3>Sessions</h3><ul class="list">${G.map(sessRow).join('')}</ul><button class="btn" id="st-csv" hidden>Als CSV-Datei speichern</button></div>`;
+  trend(perCard ? [...F].reverse() : G.map(g => ({ t: g.t, shots: g.cards.flatMap(c => c.shots) })).reverse());
+  B.querySelector('.list').onclick = e => { const b = e.target.closest('button'); if (b) sessionView(b.dataset.id); };
+  const csv = () => '\ufeffSession;Karte;Datum;Modus;Scheibe;Kaliber mm;Schuss;Ring;Innenzehner;x mm;y mm\r\n' + F.flatMap(s => s.shots.map((p, i) => [when(getSess(s.sid)?.t ?? s.t), cardNo(s), when(s.t), s.mode === 'laser' ? 'Laser' : 'Scharf', TARGETS[s.type].short, nf(s.cal), i + 1, p.v, p.in ? 'ja' : 'nein', nf(p.x), nf(p.y)].join(';'))).join('\r\n'), cb = $('st-csv');
   if (APP) { cb.hidden = false; cb.onclick = () => saveFile('schiesstraining.csv', csv(), 'text/csv'); }
   else window.claude?.use?.('downloads').then(d => { if (!d) return; cb.hidden = false; cb.onclick = () => d.save({ filename: 'schiesstraining.csv', data: csv() }).catch(() => {}); }).catch(() => {});
 }
-const row = s => { const a = stats(s.shots); return `<li><button data-id="${esc(s.id)}"><div class="target">${drawTarget(s.type, s.shots.slice(0, 60), { cal: s.cal, mini: true })}</div><div>${when(s.t)}<small>${s.mode === 'laser' ? 'Laser' : 'Scharf'}, ${a.n} Schuss, Schnitt ${nf(a.avg)}${s.note ? ', ' + esc(s.note) : ''}</small></div><strong>${a.sum}</strong></button></li>`; };
+const row = (s, n) => { const a = stats(s.shots); return `<li><button data-id="${esc(s.id)}"><div class="target">${drawTarget(s.type, s.shots.slice(0, 60), { cal: s.cal, mini: true })}</div><div>Karte ${n}<small>${a.n} Schuss, Schnitt ${nf(a.avg)}${s.note ? ', ' + esc(s.note) : ''}</small></div><strong>${a.sum}</strong></button></li>`; };
+const sessRow = g => { const a = stats(g.cards.flatMap(c => c.shots)); return `<li><button data-id="${esc(g.id)}"><div class="target">${drawTarget(g.cards[0].type, g.cards.flatMap(c => c.shots).slice(0, 90), { cal: g.cards[0].cal, mini: true })}</div><div>${when(g.t)}<small>${g.mode === 'laser' ? 'Laser' : 'Scharf'}, ${many(g.cards.length, 'Karte', 'Karten')}, ${a.n} Schuss${g.note ? ', ' + esc(g.note) : ''}</small></div><strong>${nf(a.avg)}</strong></button></li>`; };
+const cardNo = c => c.sid ? cardsOf(c.sid).findIndex(q => q.id === c.id) + 1 : 1;
 $('st-mode').onchange = $('st-type').onchange = statsView;
+$('st-range').onchange = e => { set.range = e.target.value; if (set.range === 'date' && !set.from) { const d = new Date(); set.from = `${d.getFullYear()}-01-01`; } saveSet(); statsView(); };
+$('st-from').onchange = e => { set.from = e.target.value; saveSet(); statsView(); };
+// ---------- Auswertung einer Session ----------
+function sessionView(id) {
+  const s = getSess(id); if (!s) return detail(id);
+  go('session'); const C = cardsOf(id), a = stats(C.flatMap(c => c.shots)), types = [...new Set(C.map(c => c.type))], open = openSess(s.mode)?.id === id, D = $('v-session');
+  D.innerHTML = `<div class="pad"><h2>${s.mode === 'laser' ? 'Laser-Session' : 'Session'}</h2><p class="sub">${when(s.t)}, ${many(C.length, 'Karte', 'Karten')}${open ? ', läuft noch' : ''}</p></div>
+  <div class="score"><div><strong>${nf(a.avg)}</strong><span>Ringe im Schnitt</span></div><p>${a.sum} von ${a.n * 10} Ringen mit ${a.n} Schuss. ${many(a.tens, 'Zehner', 'Zehner')}, davon ${many(a.inner, 'Innenzehner', 'Innenzehner')}.</p></div>
+  ${types.map(k => { const q = C.filter(c => c.type === k), sh = q.flatMap(c => c.shots), b = stats(sh); return `<div class="pad"><h3>Schussbild${types.length > 1 ? ' ' + TARGETS[k].short : ''}</h3><p>${b.n > 1 ? `Schwerpunkt ${where(b.cx, b.cy)}. Streukreis ${nf(b.spread, 0)} mm, im Mittel ${nf(b.mr, 0)} mm vom Schwerpunkt entfernt.` : 'Nur ein Schuss.'}</p></div><div class="target">${drawTarget(k, sh, { cal: q[0].cal, center: true })}</div>`; }).join('')}
+  <div class="pad"><h3>Karten</h3><ul class="list">${C.map((c, i) => row(c, i + 1)).join('')}</ul>
+  <label>Notiz<input id="s-note" type="text" maxlength="120" placeholder="z. B. Vereinstraining" value="${esc(s.note)}"></label>
+  <button class="btn main" id="s-go">${open ? 'Weitere Karte' : 'Session fortsetzen'}</button>${open ? '<button class="btn" id="s-end">Session beenden</button>' : ''}<button class="btn" id="s-stats">Zur Statistik</button><button class="btn" id="s-del">Session löschen</button></div>`;
+  D.querySelector('.list').onclick = e => { const b = e.target.closest('button'); if (b) detail(b.dataset.id); };
+  $('s-note').onchange = e => { s.note = e.target.value.trim(); put(s); }; $('s-stats').onclick = () => go('stats');
+  $('s-go').onclick = () => { if (!open) { const o = openSess(s.mode); if (o) endSess(o); s.end = null; touch(s); } if (s.mode === 'foto' && !$('ph-start').hidden) phMsg(''); go(s.mode === 'laser' ? 'laser' : 'photo'); };
+  if (open) $('s-end').onclick = () => { endSess(s); phMsg(''); sessionView(id); };
+  $('s-del').onclick = e => { if (e.target.dataset.sure) { for (const c of C) put({ id: c.id, del: true, t: c.t }); put({ id, del: true, t: s.t }); go('stats'); } else { e.target.dataset.sure = 1; e.target.textContent = `Mit ${many(C.length, 'Karte', 'Karten')} löschen? Noch einmal tippen`; } };
+}
 function trend(F) {
   const svg = $('trend'), W = svg.clientWidth, H = 210, v = F.map(s => stats(s.shots).avg), lo = Math.max(0, Math.floor(Math.min(...v) - .5)), hi = 10, x = i => F.length < 2 ? W / 2 : 34 + i * (W - 50) / (F.length - 1), y = q => 14 + (hi - q) / (hi - lo) * (H - 44);
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`); const step = hi - lo > 5 ? 2 : 1; let s = '';
   for (let q = hi; q >= lo; q -= step) s += `<path d="M30 ${y(q)}H${W}" stroke="var(--line)"/><text x="0" y="${y(q) + 4}">${q}</text>`;
   const day = i => new Date(F[i].t).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
   s += F.length < 2 ? `<text x="${W / 2}" y="${H - 6}" text-anchor="middle">${day(0)}</text>` : `<text x="34" y="${H - 6}">${day(0)}</text><text x="${W}" y="${H - 6}" text-anchor="end">${day(F.length - 1)}</text>`;
-  s += `<path d="M${v.map((q, i) => x(i) + ' ' + y(q)).join('L')}" fill="none" stroke="var(--hit)" stroke-width="2" stroke-linejoin="round"/>` + v.map((q, i) => `<circle cx="${x(i)}" cy="${y(q)}" r="4.5" fill="var(--hit)" stroke="var(--bg)" stroke-width="2"/>`).join('');
+  s += `<path d="M${v.map((q, i) => x(i) + ' ' + y(q)).join('L')}" fill="none" stroke="var(--hit)" stroke-width="2" stroke-linejoin="round"/>` + v.map((q, i) => `<circle cx="${x(i)}" cy="${y(q)}" r="${F.length > 60 ? 3 : 4.5}" fill="var(--hit)" stroke="var(--bg)" stroke-width="2"/>`).join('');
   svg.innerHTML = s; svg.onpointermove = svg.onpointerdown = e => { const p = e.clientX - svg.getBoundingClientRect().x; let b = 0; F.forEach((_, i) => { if (Math.abs(x(i) - p) < Math.abs(x(b) - p)) b = i; }); $('trend-tip').textContent = `${when(F[b].t)}: Schnitt ${nf(v[b], 2)} mit ${F[b].shots.length} Schuss`; };
 }
 function detail(id) {
-  const s = all[id]; if (!s || s.del) return go('stats'); go('detail'); const a = stats(s.shots), D = $('v-detail');
+  const s = all[id]; if (!s || s.del) return go('stats'); go('detail'); const a = stats(s.shots), D = $('v-detail'), in_ = getSess(s.sid);
   const series = []; for (let i = 0; i < s.shots.length; i += 10) series.push(s.shots.slice(i, i + 10));
-  D.innerHTML = `<div class="pad"><h2>${s.mode === 'laser' ? 'Lasertraining' : 'Beschossene Scheibe'}</h2><p class="sub">${when(s.t)}, ${TARGETS[s.type].short}, ${nf(s.cal)} mm</p></div>
+  D.innerHTML = `<div class="pad"><h2>${in_ ? `Karte ${cardNo(s)}` : s.mode === 'laser' ? 'Lasertraining' : 'Beschossene Scheibe'}</h2><p class="sub">${when(s.t)}, ${TARGETS[s.type].short}, ${nf(s.cal)} mm</p></div>
   <div class="score"><div><strong>${a.sum}</strong><span>von ${a.n * 10} Ringen</span></div><p>Schnitt ${nf(a.avg, 2)} mit ${a.n} Schuss. ${a.n > 1 ? `Schwerpunkt ${where(a.cx, a.cy)}, Streukreis ${nf(a.spread, 0)} mm.` : ''}</p></div>
   <div class="target">${drawTarget(s.type, s.shots, { cal: s.cal, center: true })}</div>
   <div class="pad">${s.calib ? `<p class="hint">Mit Kalibrierung geschossen: ${where(s.calib.dx, s.calib.dy)} korrigiert.</p>` : ''}
   ${s.mode === 'laser' ? series.map((q, i) => `<h3>Serie ${i + 1}: ${stats(q).sum} Ringe</h3><div class="chips">${q.map(p => `<span>${label(p)}</span>`).join('')}</div>`).join('') : `<div class="chips">${s.shots.map(p => `<span>${label(p)}</span>`).join('')}</div>`}
   <label>Notiz<input id="d-note" type="text" maxlength="120" value="${esc(s.note)}"></label>
-  <button class="btn main" id="d-stats">Zur Statistik</button><button class="btn" id="d-del">Training löschen</button></div>`;
-  $('d-note').onchange = e => { s.note = e.target.value.trim(); put(s); }; $('d-stats').onclick = () => go('stats');
-  $('d-del').onclick = e => { if (e.target.dataset.sure) { put({ id: s.id, del: true, t: s.t }); go('stats'); } else { e.target.dataset.sure = 1; e.target.textContent = 'Wirklich löschen? Noch einmal tippen'; } };
+  <button class="btn main" id="d-stats">${in_ ? 'Zur Session' : 'Zur Statistik'}</button><button class="btn" id="d-del">Karte löschen</button></div>`;
+  $('d-note').onchange = e => { s.note = e.target.value.trim(); put(s); }; const back = () => in_ && cardsOf(s.sid).length ? sessionView(s.sid) : go('stats'); $('d-stats').onclick = back;
+  $('d-del').onclick = e => { if (e.target.dataset.sure) { put({ id: s.id, del: true, t: s.t }); back(); } else { e.target.dataset.sure = 1; e.target.textContent = 'Wirklich löschen? Noch einmal tippen'; } };
 }
 // ---------- Sicherung als Datei (installierte Fassung) ----------
 async function saveFile(name, data, type) {
@@ -410,14 +480,14 @@ async function saveFile(name, data, type) {
   if (navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
-$('bk-save').onclick = () => saveFile('schiesstraining-sicherung.json', JSON.stringify({ app: 'schiesstraining', v: 1, sessions: sessions() }), 'application/json');
+$('bk-save').onclick = () => saveFile('schiesstraining-sicherung.json', JSON.stringify({ app: 'schiesstraining', v: 1, sessions: cards(), groups: Object.values(all).filter(s => isSess(s) && !s.del) }), 'application/json');
 $('bk-load').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return; let n = 0;
-  try { const d = JSON.parse(await f.text()); if (d.app !== 'schiesstraining' || !Array.isArray(d.sessions)) throw 0; for (const s of d.sessions) if (valid(s) && !(all[s.id] && !all[s.id].del)) { put(s); n++; } $('bk-msg').textContent = n === 1 ? '1 Training übernommen.' : `${n} Trainings übernommen.`; home(); }
+  try { const d = JSON.parse(await f.text()); if (d.app !== 'schiesstraining' || !Array.isArray(d.sessions)) throw 0; for (const s of d.sessions) if (valid(s) && !(all[s.id] && !all[s.id].del)) { put(s); n++; } for (const s of Array.isArray(d.groups) ? d.groups : []) if (isSess(s) && !(all[s.id] && !all[s.id].del) && cardsOf(s.id).length) put(s); $('bk-msg').textContent = `${many(n, 'Karte', 'Karten')} übernommen.`; home(); }
   catch { $('bk-msg').textContent = 'Diese Datei ist keine Sicherung dieser App.'; }
 };
 addEventListener('resize', () => { if (view === 'stats') statsView(); });
-addEventListener('visibilitychange', () => { if (document.hidden && L.session && L.on) { store(); clearTimeout(L.sync); if (!L.src.demo) push(L.session); } });
+addEventListener('visibilitychange', () => { if (document.hidden && L.card && L.on) { store(); clearTimeout(L.sync); if (!L.src.demo) push(L.card); } });
 const resume = ls.get('resume', null); ls.set('resume', null);
 show(resume === 'laser' ? 'laser' : 'home'); connect();
 }

@@ -4,7 +4,8 @@ Web-App für das Pistolentraining auf Ringscheiben. Läuft im Browser und lässt
 
 - **Scheibe auswerten:** Beschossene Scheibe fotografieren. Die App erkennt Scheibe und Einschüsse und zählt die Ringe.
 - **Lasertraining:** Die Kamera erkennt Laserpulse als Schüsse. Kalibrierung über den Schwerpunkt von 10 Schuss.
-- **Statistik:** Punkte, Schussbild und Verlauf. Alle Daten bleiben auf dem Gerät.
+- **Sessions:** Beide Modi sammeln mehrere Karten in einer Session, mit gemeinsamer Auswertung des Schussbilds.
+- **Statistik:** Punkte, Schussbild und Verlauf über alle Karten, Zeitraum einstellbar. Alle Daten bleiben auf dem Gerät.
 
 ## Aufbau
 
@@ -15,6 +16,6 @@ Web-App für das Pistolentraining auf Ringscheiben. Läuft im Browser und lässt
 
 Nach jeder Änderung an `app/`: `python3 pwa/build.py app docs`
 
-Tests: `node test/erkennung.mjs`. Die Browsertests (`e2e`, `gesten`, `pwa`) brauchen Playwright und Google Chrome; `cam.mjs` erzeugt vorher ein Kameravideo in `/tmp`.
+Tests: `node test/erkennung.mjs`. Die Browsertests (`e2e`, `gesten`, `pwa`, `sessions`) brauchen Playwright und Google Chrome; `cam.mjs` erzeugt vorher ein Kameravideo in `/tmp`.
 
 Schriften: Barlow und Barlow Condensed (SIL Open Font License 1.1).
